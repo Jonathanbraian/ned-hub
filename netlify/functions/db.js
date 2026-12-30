@@ -1216,6 +1216,43 @@ async function competitionSource(){
     limerick_tab: String(data.limerick_tab || '') };
 }
 
+// ── WHICH YEAR, AND WHICH TAB SAYS SO ────────────────────────
+// The spreadsheet carries one tab per campus per YEAR - "Dublin 2026",
+// "Dublin 2027" - under the same sheet id. So the stored tab name is a
+// TEMPLATE and not a fixed address: the year inside it is the part that
+// moves. Storing "Dublin 2026" is therefore enough for every year after it,
+// and nobody has to come back to the admin screen each January.
+//
+// ONE notion of "the year in the tab name": whether a name carries one at
+// all, and which digits they are. A four digit number that is not a
+// plausible year - "Team 1234" - is not one of these, so such a name is
+// taken literally and read as the single sheet it is.
+function tabYearMatch(tab){
+  const m = /(\d{4})/.exec(String(tab == null ? '' : tab));
+  if(!m) return null;
+  const y = Number(m[1]);
+  return (y >= 2000 && y <= 2100) ? m : null;
+}
+// The stored tab name with its year replaced: "Dublin 2026" + 2027 reads
+// "Dublin 2027". A name carrying no year comes back untouched - that is the
+// single-year fallback, and swapping a year into a name that has none would
+// read the same twelve months under two different headings.
+function tabForYear(tab, year){
+  const name = String(tab == null ? '' : tab);
+  const m = tabYearMatch(name);
+  const y = Number(year);
+  if(!m || !Number.isInteger(y) || y < 2000 || y > 2100) return name;
+  return name.slice(0, m.index) + String(y) + name.slice(m.index + m[1].length);
+}
+// The year the board is LIVE about: the calendar year in Dublin, which is
+// the only clock the months here answer to. Every "current" read asks this
+// one question. What the stored tab name happens to spell is NOT an answer
+// to it - the name is a template for every year - which is why nothing reads
+// a year out of it any more except tabForYear, to replace it.
+function activeYear(now){
+  return Number(dublinYMD(now instanceof Date ? now : new Date()).slice(0,4));
+}
+
 // Every agent in the sheet carries a campus suffix: "Alice Almeida -D". It is
 // bookkeeping for whoever maintains the sheet, never part of the person's
 // name, so it comes off before anything - display, matching, sorting.
@@ -1337,12 +1374,20 @@ async function fetchTab(sheetId, tab, campus, now){
   __compCache.set(key, { at, rows: parsed.rows });
   return { rows: parsed.rows };
 }
-async function loadCompetition(src, now){
-  const d = await fetchTab(src.sheet_id, src.dublin_tab, 'dublin', now);
+// One year of the sheet, both campuses. The year is an argument because the
+// sheet has a tab for each of them: the same call reads 2026 and 2027, and a
+// year nobody has made a tab for yet comes back as a readable failure rather
+// than as an exception. The tabs it resolved travel with the rows, so what
+// was actually read is a question the answer can be asked.
+async function loadCompetition(src, year, now){
+  const dublin_tab = tabForYear(src.dublin_tab, year);
+  const limerick_tab = tabForYear(src.limerick_tab, year);
+  const d = await fetchTab(src.sheet_id, dublin_tab, 'dublin', now);
   if(d.error) return { error:'sheet_unavailable', detail:d.error };
-  const l = await fetchTab(src.sheet_id, src.limerick_tab, 'limerick', now);
+  const l = await fetchTab(src.sheet_id, limerick_tab, 'limerick', now);
   if(l.error) return { error:'sheet_unavailable', detail:l.error };
-  return { rows: d.rows.concat(l.rows) };
+  return { rows: d.rows.concat(l.rows), year: Number(year) || null,
+    dublin_tab, limerick_tab };
 }
 
 // Who is top, and on what. Two different questions: the biggest number, and
@@ -1512,19 +1557,24 @@ function rowsInScope(rows, profileMap, ids){
 // and the two would drift the first time either changed.
 //
 // One snapshot per request, shared by every profile in the response.
-async function forecastSnapshot(now){
+async function forecastSnapshot(now, year){
+  const nowD = (now instanceof Date) ? now : new Date();
   const src = await competitionSource();
-  const data = await loadCompetition(src);
-  if(data.error) return { ok:false, month:null, year:null, rows:[], ranking:[] };
+  // Which year is being asked about. Nothing passed means the live one, so
+  // every caller that only ever meant "now" keeps meaning it.
+  const y = Number(year) || activeYear(nowD);
+  const data = await loadCompetition(src, y, nowD);
+  if(data.error) return { ok:false, month:null, year:y, rows:[], ranking:[] };
   // The month the ranking defaults to, worked out the way get_competition
   // works it out: the current month in Dublin, which is the month the
   // office is in.
-  const month = Number(dublinYMD(now || new Date()).slice(5,7));
+  const month = Number(dublinYMD(nowD).slice(5,7));
   // The rows travel with it now. One load already carries all twelve months
   // for everybody - the ranking is just one of them - and throwing the other
   // eleven away was the only reason a past month had nowhere to read its
-  // figure from. year says which year those twelve months are about.
-  return { ok:true, month, year: sheetYear(src, now), rows: data.rows,
+  // figure from. year says which year those twelve months are about, and it
+  // is the year that was ASKED for rather than the one the stored tab names.
+  return { ok:true, month, year: y, rows: data.rows,
     ranking: competitionRanking(data.rows, month - 1) };
 }
 // The sheet is maintained by hand, so a name matches on cleanAgent and
@@ -1729,35 +1779,28 @@ exports.__competition = { cleanAgent, parseEuro, parseCell, parseCsv,
   parseCompetitionCsv, competitionWinner, competitionHighlights,
   competitionRanking, attachProfile, competitionUrl, COMP_MONTHS,
   forecastKey, receivedForProfile, forecastNameMap, rankingWithProfileNames,
-  forecastForMonth, monthActualFor, safeKind, safeAmount, extrasOf };
+  forecastForMonth, monthActualFor, safeKind, safeAmount, extrasOf,
+  tabYearMatch, tabForYear, activeYear, loadCompetition, forecastSnapshot };
 exports.__ranking = { RANKED_ROLES, isRankedRole, GENERAL_RANKING_CARGOS, cargoKey,
   seesGeneralRanking, forecastProfileMap, rankedRowsOnly, rowsInScope };
 exports.__setCompetitionFetch = (fn) => { __compFetch = (typeof fn === 'function') ? fn : null; };
 exports.__clearCompetitionCache = () => { __compCache.clear(); };
 
 // ── HALL OF FAME ─────────────────────────────────────────────────
-// The ranking is live from the sheet, and the sheet is per YEAR: next
-// January the tabs become "Dublin 2027" and 2026's figures stop being
-// reachable. So each month is frozen into hof_winners once it closes, and
-// from then on the archive - not the sheet - is what the past means.
+// The ranking is live from the sheet, and the sheet is per YEAR. Every one
+// of them is still readable - tabForYear finds "Dublin 2026" from "Dublin
+// 2027" - but a tab can be renamed, deleted or left unmade, and a prize is
+// not something to re-award from a figure somebody corrected afterwards. So
+// each month is frozen into hof_winners once it closes, and from then on the
+// archive - not the sheet - is what the past means.
 //
 // There is no scheduler. Archiving happens lazily, whenever anybody opens
-// Competitions or the Hall of Fame, which is the moment with the best
-// chance of catching a month before the year rolls over.
+// Competitions or the Hall of Fame; the turn of the year is handled by
+// archiveCompletedMonths itself rather than by catching somebody in the act
+// of opening the page in December.
 const HOF_SCOPES = ['company','dublin','limerick'];
 const HOF_AWARDS = ['staff_of_month','sales_star'];
 
-// Which year the configured sheet is about, read from the tab name. A tab
-// nobody has renamed yet falls back to the year we are in, which is the
-// only honest guess available.
-function sheetYear(src, now){
-  const m = /(\d{4})/.exec(String((src && src.dublin_tab) || ''));
-  if(m){
-    const y = Number(m[1]);
-    if(y >= 2000 && y <= 2100) return y;
-  }
-  return Number(dublinYMD(now || new Date()).slice(0,4));
-}
 // A month is complete when it is wholly in the past, in Dublin. The month
 // we are in is NOT complete - its winner can still change - and a sheet for
 // a year that has not started has no complete months at all.
@@ -1776,11 +1819,11 @@ function completedMonths(year, now){
 // the source of truth for the past, so a figure corrected in the sheet
 // afterwards must not rewrite a prize that was already awarded. The unique
 // index is belt and braces behind that, for two readers arriving at once.
-async function archiveCompletedMonths(src, data, now){
-  // No sheet, no archiving. Silently: what is already archived stays, and
-  // the caller has its own way of saying the sheet is unreadable.
-  if(!src || !data || data.error || !Array.isArray(data.rows)) return { skipped:true };
-  const year = sheetYear(src, now);
+// ONE year's completed months, from rows already read for that year. The
+// year is an argument because this is asked twice: once for the year we are
+// in, and once for the one that just ended.
+async function archiveYearMonths(year, sheetRows, now){
+  if(!Array.isArray(sheetRows)) return { archived:0, months:[] };
   const months = completedMonths(year, now);
   if(!months.length) return { archived:0, months:[] };
   const { data: existing } = await admin.from('hof_winners')
@@ -1792,7 +1835,7 @@ async function archiveCompletedMonths(src, data, now){
   const done = [];
   for(const month of months){
     if(seen.has(month)) continue;             // already frozen; never redone
-    const hi = competitionHighlights(data.rows, month - 1);
+    const hi = competitionHighlights(sheetRows, month - 1);
     const rows = [];
     HOF_AWARDS.forEach(award => {
       const group = award === 'staff_of_month' ? hi.staff_of_month : hi.sales_star;
@@ -1817,6 +1860,55 @@ async function archiveCompletedMonths(src, data, now){
   }
   return { archived, months: done };
 }
+// Has this month already been frozen, in any scope or award? One row is
+// enough: archiveYearMonths leaves a month with any row strictly alone, so
+// the presence of one is exactly what "already done" means there too.
+async function hofHasMonth(year, month){
+  const { data } = await admin.from('hof_winners')
+    .select('year,month').eq('year', year).eq('month', month).limit(1);
+  return !!(data && data.length);
+}
+// Freeze what has closed - and do NOT lose December to the turn of the year.
+//
+// The live board is about the year we are in, so that is the year the rows
+// the caller already loaded are about. But on the 1st of January the month
+// that just closed belongs to the year that just ended, and reading it needs
+// the OTHER tab. Worse, the January it matters most in is a January whose
+// own tab nobody has made yet - so the catch-up cannot be made conditional
+// on this year's sheet being readable.
+//
+// It stops on its own: once the previous December is in the table the extra
+// read is not attempted again, so this costs one additional fetch only in
+// the window between a year ending and its December being frozen.
+async function archiveCompletedMonths(src, data, now){
+  if(!src) return { skipped:true };
+  const year = activeYear(now);
+  const out = { year, archived:0, months:[], prev_year:null,
+    prev_archived:0, prev_months:[] };
+  // This year, from the rows the caller has in hand. A sheet that cannot be
+  // read is not an error: what is archived stays, and the caller has its own
+  // way of saying the sheet is unreadable.
+  if(data && !data.error && Array.isArray(data.rows)){
+    const r = await archiveYearMonths(year, data.rows, now);
+    if(r.error) return r;
+    out.archived = r.archived; out.months = r.months;
+  } else {
+    out.skipped = true;
+  }
+  // Last year, but only while its December is still missing. A stored tab
+  // carrying no year is ONE sheet and not a template, so there is no
+  // previous year's tab to read: reading it again would file this year's
+  // figures under last year's heading.
+  if(!src.sheet_id || !tabYearMatch(src.dublin_tab)) return out;
+  const prev = year - 1;
+  if(await hofHasMonth(prev, 12)) return out;
+  const prevData = await loadCompetition(src, prev, now);
+  if(prevData.error) return out;            // no tab for it; nothing to freeze
+  const r2 = await archiveYearMonths(prev, prevData.rows, now);
+  if(r2.error) return r2;
+  out.prev_year = prev; out.prev_archived = r2.archived; out.prev_months = r2.months;
+  return out;
+}
 function hofWinnerOut(r){
   if(!r) return null;
   return { agent_name: r.agent_name || '', team: r.team || '',
@@ -1824,7 +1916,8 @@ function hofWinnerOut(r){
     target: (r.target === null || r.target === undefined) ? null : Number(r.target),
     pct: (r.pct === null || r.pct === undefined) ? null : Number(r.pct) };
 }
-exports.__hof = { sheetYear, completedMonths, archiveCompletedMonths, hofWinnerOut };
+exports.__hof = { completedMonths, archiveCompletedMonths, hofWinnerOut,
+  archiveYearMonths, hofHasMonth };
 
 // ── ASSIGNMENTS ──────────────────────────────────────────────────
 // A manager gives one person a task, a project or a training. Tasks and
@@ -2043,6 +2136,81 @@ function appraisalSales(rows, person, range){
     target, months, range_total: total,
     range_pct: target ? total / target : null, range_label: range.label };
 }
+// ── A PERIOD THAT CROSSES A NEW YEAR ─────────────────────
+// Which years a review period touches. The sheet keeps one tab per year, so
+// a Semi-Annual period running July to June is two tabs and has to be added
+// up; a period inside one year is one tab, exactly as before. Dates that do
+// not parse, or that run backwards, fall back to the live year - the same
+// answer the single-year range already gives them.
+//
+// The cap is not decoration: these dates are typed by hand, and a mistyped
+// 1026 would otherwise turn one panel into a hundred sheet reads. It keeps
+// the most recent years, because a review is about the period it ends in.
+const APPRAISAL_YEAR_SPAN = 6;
+function appraisalYears(start, end, fallback){
+  const a = ymdParts(start), b = ymdParts(end);
+  const fb = [Number(fallback) || 0].filter(y => y > 0);
+  if(!a || !b || a.t > b.t) return fb;
+  const lo = Math.max(2000, a.y), hi = Math.min(2100, b.y);
+  if(hi < lo) return fb;
+  const out = [];
+  for(let y = Math.max(lo, hi - APPRAISAL_YEAR_SPAN + 1); y <= hi; y++) out.push(y);
+  return out;
+}
+// What the figures below actually cover, as one descriptor. One year is that
+// year's own range, word for word, so nothing about a single-year review
+// changed. Several is their span. None - every year outside the period, or
+// none of them readable - falls back to the last year's range, which is the
+// one that says in words that no month of it is in the period.
+//
+// It describes what was READ, not what was asked for: a year whose tab is
+// missing is not in `parts`, so the label does not claim its months.
+function appraisalSpan(parts, years, start, end){
+  const list = parts || [];
+  if(list.length === 1) return Object.assign({ year: list[0].year }, list[0].range);
+  if(!list.length){
+    const y = (years && years.length) ? years[years.length - 1] : activeYear();
+    return Object.assign({ year: y }, appraisalRange(start, end, y));
+  }
+  const f = list[0], l = list[list.length - 1];
+  return { from: f.range.from, to: l.range.to, full:false, year: l.year,
+    label: COMP_MONTHS[f.range.from - 1] + ' ' + f.year + ' to ' +
+           COMP_MONTHS[l.range.to - 1] + ' ' + l.year };
+}
+// The period's sales, however many years it crosses. Each year is read with
+// the rule appraisalSales already states - the same cleaned-name match, the
+// same month window - and the parts are added. matched is true when ANY year
+// carried the person: somebody who joined in March is not unmatched for the
+// year before, they simply have no months in it.
+//
+// Each month keeps the year it came from; its label stays the plain month
+// name, because the page shortens it to three letters and puts the year
+// beside it only when there is more than one.
+function appraisalSalesSpan(parts, person, span){
+  const got = [];
+  (parts || []).forEach(part => {
+    const one = appraisalSales(part.rows, person, part.range);
+    if(one.matched) got.push({ year: part.year, one });
+  });
+  if(!got.length) return { matched:false };
+  const months = [];
+  let total = 0;
+  got.forEach(g => {
+    (g.one.months || []).forEach(m => {
+      months.push({ year: g.year, month: m.month, label: m.label, value: m.value });
+      total += m.value;
+    });
+  });
+  // The last year's row is the policy in force at the end of the period: a
+  // target that changed between the two years should be read as the newer
+  // one rather than as whichever year happened to be first.
+  const last = got[got.length - 1].one;
+  const target = last.target;
+  return { matched:true, campus: last.campus, team: last.team, target,
+    months, range_total: total, range_pct: target ? total / target : null,
+    range_label: (span && span.label) || last.range_label,
+    years: got.map(g => g.year) };
+}
 // What the person's assignments amount to over the same period. A finished
 // item belongs to the period it was finished in; an unfinished one to the
 // period it was due in, or to any period at all while it has no due date,
@@ -2071,6 +2239,7 @@ function appraisalAssignmentSummary(rows, passes, today, start, end){
 }
 exports.__appraisals = { APPRAISAL_TEMPLATES, APPRAISAL_CADENCES, APPRAISAL_CARGOS,
   appraisalRating, isResponseMap, appraisalRange, appraisalSales,
+  appraisalYears, appraisalSpan, appraisalSalesSpan, APPRAISAL_YEAR_SPAN,
   appraisalAssignmentSummary };
 
 // ── TRANSACTIONAL EMAIL ──────────────────────────────────────────
@@ -2721,7 +2890,9 @@ exports.handler = async (event) => {
       }
       case 'get_performance': {
         const me = await callerProfile(caller); if(!me) return json(403,{error:'forbidden'});
-        const year = Number(p.year) || new Date().getFullYear();
+        const asked = Number(p.year);
+        const year = (Number.isInteger(asked) && asked >= 2000 && asked <= 2100)
+          ? asked : activeYear();
         const ids = await accessibleIds(me);
         const { data: rows, error } = await admin.from('sales_results')
           .select('user_id,year,month,target,actual,notes').eq('year',year).in('user_id',ids);
@@ -2758,17 +2929,18 @@ exports.handler = async (event) => {
         // The month the office is in, worked out the way forecastSnapshot
         // works it out. It used to be the server's own month - UTC on
         // Netlify - which disagrees with the snapshot beside it for an hour
-        // on the first of the month, Irish summer time.
-        const M = (year === Number(dublinYMD(now).slice(0,4)))
-          ? Number(dublinYMD(now).slice(5,7)) : 12;
-        // One sheet load for the whole response. It carries every month, so
-        // a year that is not this one is still answered - with nothing,
-        // because the sheet is about one year and says so.
-        const snap = await forecastSnapshot(now);
-        // Does the sheet speak for the year being asked about at all? When
-        // it does not, every month's forecast is zero and the extras stand
-        // on their own.
-        const onSheet = !!(snap.ok && Number(snap.year) === year);
+        // on the first of the month, Irish summer time. Any year but the
+        // live one is wholly in the past as far as this page is concerned,
+        // so its live month is its December.
+        const M = (year === activeYear(now)) ? Number(dublinYMD(now).slice(5,7)) : 12;
+        // One sheet load for the whole response, of the year that was ASKED
+        // about: the sheet keeps a tab per year, so 2026 is answered from
+        // 2026's tabs however many years have passed since.
+        const snap = await forecastSnapshot(now, year);
+        // Did that year's tabs load at all? A year nobody has made a tab for
+        // yet - next year, in December - is not an error: every month's
+        // forecast is zero and the extras and the targets stand on their own.
+        const onSheet = !!snap.ok;
         // Everybody the response speaks about: the caller's own scope, plus
         // the team members whose figures are summed below. One pass, so a
         // person cannot be worth one thing in the list and another in the
@@ -4084,14 +4256,30 @@ exports.handler = async (event) => {
         const start = (p.period_start||'').toString().trim();
         const end = (p.period_end||'').toString().trim();
         const src = await competitionSource();
-        const year = sheetYear(src);
-        const range = appraisalRange(start, end, year);
-        const sheet = await loadCompetition(src);
+        // The period decides which tabs are read, not the stored tab name: a
+        // review of 2026 is a review of 2026 whatever year the board is on
+        // now. A Semi-Annual period really can cross a new year, so this is
+        // a list and the parts below are added up.
+        const years = appraisalYears(start, end, activeYear());
         const person = [tgt.first, tgt.last].filter(Boolean).join(' ').trim();
-        // A sheet that cannot be read is a state, not a failure: the rest
-        // of the panel still has something to say.
-        const sales = sheet.error ? { matched:false, unavailable:true }
-                                  : appraisalSales(sheet.rows, person, range);
+        const parts = [];
+        let unreadable = 0;
+        for(const y of years){
+          const r = appraisalRange(start, end, y);
+          if(r.outside) continue;             // no month of that year is in range
+          const sheet = await loadCompetition(src, y);
+          if(sheet.error){ unreadable++; continue; }
+          parts.push({ year:y, range:r, rows: sheet.rows });
+        }
+        // Unreadable is a state, not a failure: the rest of the panel still
+        // has something to say. It is only said when NOTHING could be read -
+        // one missing year out of two is reported as the year that did load.
+        const span = appraisalSpan(parts, years, start, end);
+        const sales = (!parts.length && unreadable)
+          ? { matched:false, unavailable:true }
+          : appraisalSalesSpan(parts, person, span);
+        const range = span;
+        const year = span.year;
         const { data: asgRows } = await admin.from('assignments')
           .select('id,user_id,type,content_id,due_date,status,completed_at')
           .eq('user_id', uid);
@@ -5098,7 +5286,10 @@ exports.handler = async (event) => {
         if(String(p.scope == null ? '' : p.scope) === 'company' && !canGeneral)
           return json(403,{error:'forbidden_scope'});
         const src = await competitionSource();
-        const data = await loadCompetition(src);
+        // The live board is this calendar year's, read from this year's
+        // tabs - which the stored tab name is only a template for.
+        const now = new Date();
+        const data = await loadCompetition(src, activeYear(now), now);
         // A sheet that cannot be read is a state, not a failure: the page
         // says so quietly and the rest of the app carries on.
         if(data.error) return json(200,{ ok:false, error:'sheet_unavailable' });
@@ -5106,9 +5297,9 @@ exports.handler = async (event) => {
         // looked. Opening this page is the commonest moment to be reading
         // the sheet, so it is the best chance of catching a month before
         // the tabs roll over to next year.
-        await archiveCompletedMonths(src, data);
+        await archiveCompletedMonths(src, data, now);
         // The current month in Dublin, which is the month the office is in.
-        const nowMonth = Number(dublinYMD(new Date()).slice(5,7));
+        const nowMonth = Number(dublinYMD(now).slice(5,7));
         let month = Number(p.month);
         if(!Number.isFinite(month)) month = nowMonth;
         month = Math.min(12, Math.max(1, Math.round(month)));
@@ -5172,7 +5363,7 @@ exports.handler = async (event) => {
         if(!tgt) return json(404,{error:'not_found'});
         if(!await canEditProfileOf(me, tgt)) return json(403,{error:'out_of_scope'});
         const src = await competitionSource();
-        const data = await loadCompetition(src);
+        const data = await loadCompetition(src, activeYear());
         // A sheet that cannot be read is a state, not a failure - the same
         // answer get_competition gives, so the selector can say so quietly.
         if(data.error) return json(200,{ ok:false, error:'sheet_unavailable', names:[] });
@@ -5220,8 +5411,9 @@ exports.handler = async (event) => {
         // not an error here: the hall is about the past, and the past is
         // already in the table.
         const src = await competitionSource();
-        const data = await loadCompetition(src);
-        await archiveCompletedMonths(src, data);
+        const now = new Date();
+        const data = await loadCompetition(src, activeYear(now), now);
+        await archiveCompletedMonths(src, data, now);
         const { data: rows } = await admin.from('hof_winners')
           .select('year,month,scope,award,agent_name,team,value,target,pct');
         // Group into one entry per month, newest first, built field by

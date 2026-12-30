@@ -2748,6 +2748,11 @@ a.clib-open{text-decoration:none}
       <!-- Top controls row -->
       <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:24px">
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <!-- Which year, for everybody who can see this page -->
+          <div style="display:flex;align-items:center;gap:8px">
+            <label for="perf-year" style="font-size:13px;font-weight:500;color:var(--muted)">Year</label>
+            <select class="um-filter" id="perf-year" onchange="switchPerfYear(this.value)"></select>
+          </div>
           <!-- View mode (supervisor+ only) -->
           <div id="perf-view-tabs" style="display:none;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:4px;display:none;gap:3px">
             <button class="period-tab active" onclick="switchPerfView('team',this)" id="pvt-team">Full Team</button>
@@ -3258,7 +3263,7 @@ a.clib-open{text-decoration:none}
 
   <div id="page-competitions-admin" class="page">
     <div class="mgr-grad-bar"></div>
-    <div class="mgr-ph"><div class="mgr-ph-inner" style="grid-template-columns:1fr;padding-bottom:36px"><div><div class="mgr-eyebrow">Management Area</div><h1>Rankings Source</h1><p class="ph-desc">Which Google Sheet the rankings are read from, and which tab holds each campus. This is how the board is pointed at a new year.</p></div></div></div>
+    <div class="mgr-ph"><div class="mgr-ph-inner" style="grid-template-columns:1fr;padding-bottom:36px"><div><div class="mgr-eyebrow">Management Area</div><h1>Rankings Source</h1><p class="ph-desc">Which Google Sheet the rankings are read from, and which tab holds each campus. Set once - the year inside a tab name is a template, not a fixed address.</p></div></div></div>
     <div class="um-wrap">
       <div class="um-toolbar">
         <div style="flex:1;font-size:13px;color:var(--muted)">The sheet must be shared so that anyone with the link can view it - nothing here signs in to Google. The tab names must match the sheet exactly, spaces and all.</div>
@@ -3272,6 +3277,7 @@ a.clib-open{text-decoration:none}
           <div class="form-group"><label class="form-label">Dublin tab</label><input class="form-input" type="text" id="cs-dublin" placeholder="Dublin 2026"></div>
           <div class="form-group"><label class="form-label">Limerick tab</label><input class="form-input" type="text" id="cs-limerick" placeholder="Limerick 2026"></div>
         </div>
+        <div class="form-hint" style="margin-top:-6px">The year inside the name is a template. With <code>Dublin 2026</code> stored, the board reads <code>Dublin 2027</code> on its own once 2027 starts, and Performance still opens 2026 from its own tab - so this never needs changing yearly. Change it only if the tabs are renamed or the sheet moves. A name with no year in it is read exactly as written, as one sheet for every year.</div>
         <div class="login-error" id="cs-error" style="margin-top:4px;margin-bottom:0"></div>
         <div style="display:flex;align-items:center;gap:10px;margin-top:16px">
           <div class="form-hint" style="flex:1" id="cs-hint">Saving takes effect immediately - the next person to open the rankings reads the new sheet.</div>
@@ -4719,7 +4725,52 @@ async function loadDirectory(){
 // ── REAL MONTHLY PERFORMANCE ────────────────────────────────────
 // sales_results holds one row per person per month. Quarterly and annual
 // figures are summed from those months, never stored.
+//
+// WHICH YEAR the page is showing. The sheet keeps a tab per campus per year
+// and the gateway reads whichever one is asked for, so a past year is
+// history rather than a gap. 2026 is the first year there is a tab for;
+// every year after it appears in the picker on its own, with no setup
+// anywhere, because the list is built from the calendar and not stored.
+const PERF_FIRST_YEAR = 2026;
 let perfYear = new Date().getFullYear();
+function perfYearOptions(){
+  const now = new Date().getFullYear();
+  const out = [];
+  for(let y = now; y >= PERF_FIRST_YEAR; y--) out.push(y);
+  // Before the first year there is a tab for, the only honest offer is the
+  // year we are actually in.
+  return out.length ? out : [now];
+}
+function renderPerfYearPicker(){
+  const el = document.getElementById('perf-year');
+  if(!el) return;
+  const years = perfYearOptions();
+  // Never offer a year and then show another: if whatever perfYear holds is
+  // not on the list, the list wins.
+  if(years.indexOf(perfYear) < 0) perfYear = years[0];
+  // Rebuilt only when the years themselves change. This runs on every
+  // period and view switch too, and replacing the options under somebody's
+  // finger would close the list they had just opened.
+  const want = years.join(',');
+  if(el.dataset.years !== want){
+    el.innerHTML = years.map(y => '<option value="'+y+'">'+y+'</option>').join('');
+    el.dataset.years = want;
+  }
+  el.value = String(perfYear);
+}
+// Everything on this page already keys by perfYear, so a different year is a
+// different load and nothing else. The control is disabled while it runs, so
+// two years cannot be in flight at once and land in the wrong order.
+async function switchPerfYear(v){
+  const y = Number(v);
+  if(!Number.isFinite(y) || y === perfYear) return;
+  perfYear = y;
+  const el = document.getElementById('perf-year');
+  if(el) el.disabled = true;
+  try { await softLoad('performance', loadPerformance); }
+  finally { if(el) el.disabled = false; }
+  renderPerformancePage();
+}
 
 function effectiveTargetOf(u, eff){
   if(eff && eff[u.id]!=null) return Number(eff[u.id]);
@@ -5570,7 +5621,11 @@ function showPage(name){
   if(name==='my-profile') renderMyProfile();
   if(name==='performance') (async()=>{ await softLoad('performance', loadPerformance); renderPerformancePage(); })();
   if(name==='team-profiles') renderTeamProfiles();
-  if(name==='home') (async()=>{ await softLoad('performance', loadPerformance); renderHomePerf(); })();
+  if(name==='home') (async()=>{
+    // The band on the home screen is about now, always. Performance can be
+    // left on a past year, and the two read the same load.
+    perfYear = new Date().getFullYear();
+    await softLoad('performance', loadPerformance); renderHomePerf(); })();
   // Fire-and-forget beside the other home loaders: the band draws itself when
   // the updates land and stays hidden until then.
   if(name==='home') (async()=>{ await softLoad('content:update', ()=>loadContent('update')); renderHomeUpdates(); })();
@@ -5634,6 +5689,7 @@ const PERIOD_NOTE={
 };
 
 function renderPerformancePage(){
+  renderPerfYearPicker();
   const me=users.find(u=>u.id===currentUserId);
   const p=currentPerfPeriod;
   const container=document.getElementById('perf-content');
@@ -7426,7 +7482,11 @@ function aprKpiSalesHTML(k){
     ? 'no target on the sheet'
     : Math.round(s.range_pct*100)+'% of target';
   const target = (s.target===null||s.target===undefined) ? '' : ' of '+money(s.target);
+  // A review period can cross a new year - Semi-Annual ones do - and then a
+  // bare "Jan" beside a bare "Dec" says nothing about which is which.
+  const multi=(s.years||[]).length>1;
   const months=(s.months||[]).map(m=>'<span class="apr-kpi-m">'+esc(m.label.slice(0,3))+
+    (multi?' '+esc(String(m.year).slice(2)):'')+
     ' <b>'+esc(money(m.value))+'</b></span>').join('');
   return '<div class="apr-kpi-row"><span class="apr-kpi-k">Sales</span><span class="apr-kpi-v">'+
     esc(money(s.range_total))+esc(target)+' - '+esc(pct)+'</span></div>'+
